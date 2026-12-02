@@ -352,6 +352,10 @@ function loadCjsBindingOn(
   platform: string,
   arch: string,
   available: string[],
+  options: {
+    ldd?: string
+    report?: { header?: Record<string, unknown>; sharedObjects?: string[] }
+  } = {},
 ) {
   const attempted: string[] = []
   const binding = { sum: () => 3 }
@@ -359,6 +363,7 @@ function loadCjsBindingOn(
     if (id === 'fs') {
       return {
         readFileSync: () => {
+          if (options.ldd !== undefined) return options.ldd
           throw new Error('ENOENT')
         },
       }
@@ -370,14 +375,65 @@ function loadCjsBindingOn(
     throw new Error(`Cannot find module '${id}'`)
   }
   const module = { exports: {} as Record<string, unknown> }
+  const fakeProcess: {
+    platform: string
+    arch: string
+    env: Record<string, string>
+    report?: { excludeNetwork?: boolean; getReport: () => typeof options.report }
+  } = { platform, arch, env: {} }
+  if (options.report !== undefined) {
+    fakeProcess.report = { getReport: () => options.report }
+  }
   new Function('require', 'module', 'exports', 'process', code)(
     fakeRequire,
     module,
     module.exports,
-    { platform, arch, env: {} },
+    fakeProcess,
   )
   return { exports: module.exports, attempted }
 }
+
+test('createCjsBinding prefers the process report for Linux libc detection', (t) => {
+  const code = createCjsBinding('test', '@scope/test', ['sum'])
+  const musl = loadCjsBindingOn(
+    code,
+    'linux',
+    'x64',
+    ['./test.linux-x64-musl.node'],
+    {
+      ldd: 'GNU libc ldd',
+      report: { header: {}, sharedObjects: ['/lib/ld-musl-x86_64.so.1'] },
+    },
+  )
+  t.deepEqual(musl.attempted, ['./test.linux-x64-musl.node'])
+  t.is((musl.exports.sum as () => number)(), 3)
+
+  const glibc = loadCjsBindingOn(
+    code,
+    'linux',
+    'x64',
+    ['./test.linux-x64-gnu.node'],
+    {
+      ldd: 'musl ldd',
+      report: { header: { glibcVersionRuntime: '2.39' }, sharedObjects: [] },
+    },
+  )
+  t.deepEqual(glibc.attempted, ['./test.linux-x64-gnu.node'])
+  t.is((glibc.exports.sum as () => number)(), 3)
+})
+
+test('createCjsBinding falls back to ldd when the process report is inconclusive', (t) => {
+  const code = createCjsBinding('test', '@scope/test', ['sum'])
+  const { exports, attempted } = loadCjsBindingOn(
+    code,
+    'linux',
+    'x64',
+    ['./test.linux-x64-musl.node'],
+    { ldd: 'musl ldd', report: { header: {}, sharedObjects: [] } },
+  )
+  t.deepEqual(attempted, ['./test.linux-x64-musl.node'])
+  t.is((exports.sum as () => number)(), 3)
+})
 
 for (const arch of ['x64', 'arm64']) {
   const code = createCjsBinding('test', '@scope/test', ['sum'])

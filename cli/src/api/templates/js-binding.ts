@@ -259,9 +259,9 @@ const loadErrors = []
 const isMusl = () => {
   let musl = false
   if (process.platform === 'linux') {
-    musl = isMuslFromFilesystem()
+    musl = isMuslFromReport()
     if (musl === null) {
-      musl = isMuslFromReport()
+      musl = isMuslFromFilesystem()
     }
     if (musl === null) {
       musl = isMuslFromChildProcess()
@@ -297,7 +297,7 @@ const isMuslFromReport = () => {
       return true
     }
   }
-  return false
+  return null
 }
 
 const isMuslFromChildProcess = () => {
