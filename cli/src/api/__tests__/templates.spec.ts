@@ -355,6 +355,8 @@ function loadCjsBindingOn(
   options: {
     ldd?: string
     report?: { header?: Record<string, unknown>; sharedObjects?: string[] }
+    reportExcludeNetwork?: boolean
+    reportThrows?: boolean
   } = {},
 ) {
   const attempted: string[] = []
@@ -381,8 +383,14 @@ function loadCjsBindingOn(
     env: Record<string, string>
     report?: { excludeNetwork?: boolean; getReport: () => typeof options.report }
   } = { platform, arch, env: {} }
-  if (options.report !== undefined) {
-    fakeProcess.report = { getReport: () => options.report }
+  if (options.report !== undefined || options.reportThrows) {
+    fakeProcess.report = {
+      excludeNetwork: options.reportExcludeNetwork,
+      getReport: () => {
+        if (options.reportThrows) throw new Error('report unavailable')
+        return options.report
+      },
+    }
   }
   new Function('require', 'module', 'exports', 'process', code)(
     fakeRequire,
@@ -390,7 +398,7 @@ function loadCjsBindingOn(
     module.exports,
     fakeProcess,
   )
-  return { exports: module.exports, attempted }
+  return { exports: module.exports, attempted, report: fakeProcess.report }
 }
 
 test('createCjsBinding prefers the process report for Linux libc detection', (t) => {
@@ -433,6 +441,34 @@ test('createCjsBinding falls back to ldd when the process report is inconclusive
   )
   t.deepEqual(attempted, ['./test.linux-x64-musl.node'])
   t.is((exports.sum as () => number)(), 3)
+})
+
+test('createCjsBinding restores report settings and falls back when reporting throws', (t) => {
+  const code = createCjsBinding('test', '@scope/test', ['sum'])
+  const reportResult = loadCjsBindingOn(
+    code,
+    'linux',
+    'x64',
+    ['./test.linux-x64-musl.node'],
+    {
+      ldd: 'GNU libc ldd',
+      report: { header: {}, sharedObjects: ['/lib/ld-musl-x86_64.so.1'] },
+      reportExcludeNetwork: false,
+    },
+  )
+  t.deepEqual(reportResult.attempted, ['./test.linux-x64-musl.node'])
+  t.is(reportResult.report?.excludeNetwork, false)
+
+  const thrownResult = loadCjsBindingOn(
+    code,
+    'linux',
+    'x64',
+    ['./test.linux-x64-musl.node'],
+    { ldd: 'musl ldd', reportExcludeNetwork: false, reportThrows: true },
+  )
+  t.deepEqual(thrownResult.attempted, ['./test.linux-x64-musl.node'])
+  t.is(thrownResult.report?.excludeNetwork, false)
+  t.is((thrownResult.exports.sum as () => number)(), 3)
 })
 
 for (const arch of ['x64', 'arm64']) {
